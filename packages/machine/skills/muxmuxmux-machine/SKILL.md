@@ -124,7 +124,7 @@ upload.get(); // "idle" | "sending" | "failed"
 const unsubscribe = upload.subscribe((state) => render(state));
 ```
 
-`subscribe` calls the listener right away with the current state, then on every change. A move inside `enter` notifies only the state the machine settles on.
+`subscribe` calls the listener right away with the current state, then on every change. A move inside `enter` notifies only the state the machine settles on. A move a subscriber makes waits until every subscriber has heard the current state, so each subscriber hears every state in order.
 
 ## Lifecycle
 
