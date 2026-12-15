@@ -342,6 +342,24 @@ describe("notification order", () => {
 		expect(later).toEqual(["idle"]);
 	});
 
+	it("skips deliveries queued before a subscriber left, even when it subscribes again", () => {
+		const m = redirect();
+		const heard: string[] = [];
+		const listener = (state: string) => heard.push(state);
+		let unsubscribe = noop;
+		m.subscribe((state) => {
+			if (state !== "a") return;
+			unsubscribe();
+			m.next();
+			unsubscribe = m.subscribe(listener);
+		});
+		unsubscribe = m.subscribe(listener);
+
+		m.go();
+		expect(heard).toEqual(["idle", "b"]);
+		expect(m.get()).toBe("b");
+	});
+
 	it("throws when subscribers move the machine in a loop, and leaves every subscriber on the current state", () => {
 		const m = pingPong();
 		let first = "";

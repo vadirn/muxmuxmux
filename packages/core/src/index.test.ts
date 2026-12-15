@@ -220,6 +220,34 @@ describe("notification order", () => {
 		expect(later).toEqual(["idle"]);
 	});
 
+	it("should notify a function subscribed twice once per value", () => {
+		const ctrl = controller("idle", { idle: {}, a: {} });
+		const listener = vi.fn();
+		ctrl.subscribe(listener);
+		ctrl.subscribe(listener);
+
+		ctrl.set("a");
+		expect(listener.mock.calls).toEqual([["idle"], ["idle"], ["a"]]);
+	});
+
+	it("should skip deliveries queued before a listener left, even when it subscribes again", () => {
+		const ctrl = controller("idle", { idle: {}, a: {}, b: {} });
+		const heard: string[] = [];
+		const listener = (state: string) => heard.push(state);
+		let unsubscribe = () => {};
+		ctrl.subscribe((state) => {
+			if (state !== "a") return;
+			unsubscribe();
+			ctrl.set("b");
+			unsubscribe = ctrl.subscribe(listener);
+		});
+		unsubscribe = ctrl.subscribe(listener);
+
+		ctrl.set("a");
+		expect(heard).toEqual(["idle", "b"]);
+		expect(ctrl.get()).toBe("b");
+	});
+
 	it("should throw when subscribers set state in a loop, and leave every subscriber on the current state", () => {
 		const ctrl = controller("idle", { idle: {}, ping: {}, pong: {} });
 		let first = "";

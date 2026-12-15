@@ -20,10 +20,12 @@ function rethrow(errors: unknown[]) {
  * @internal
  */
 function store<T>(initialValue: T): Store<T> {
-	const listeners = new Set<(value: T) => void>();
+	type Entry = { listener: (value: T) => void };
+	// One entry per subscription, so a listener that leaves and rejoins drops what was queued before
+	const listeners = new Map<(value: T) => void, Entry>();
 	let currentValue = initialValue;
 	// Deliveries wait here, so every listener hears every value in the order it was set
-	const queue: { listener: (value: T) => void; value: T; depth: number }[] = [];
+	const queue: { entry: Entry; value: T; depth: number }[] = [];
 	let draining = false;
 	// Depth of the delivery now running: a `set` made inside it goes one level deeper
 	let depth = 0;
@@ -34,11 +36,11 @@ function store<T>(initialValue: T): Store<T> {
 		overflow = undefined;
 		const errors: unknown[] = [];
 		// An array iterator also visits what a listener's `set` appends during the loop
-		for (const delivery of queue) {
-			if (!listeners.has(delivery.listener)) continue;
-			depth = delivery.depth;
+		for (const { entry, value, depth: level } of queue) {
+			if (listeners.get(entry.listener) !== entry) continue;
+			depth = level;
 			try {
-				delivery.listener(delivery.value);
+				entry.listener(value);
 			} catch (error) {
 				errors.push(error);
 			}
@@ -67,17 +69,18 @@ function store<T>(initialValue: T): Store<T> {
 				throw overflow;
 			}
 			currentValue = newValue;
-			for (const listener of listeners) {
-				queue.push({ listener, value: newValue, depth: level });
+			for (const entry of listeners.values()) {
+				queue.push({ entry, value: newValue, depth: level });
 			}
 			// A `set` made by a listener returns here; the running drain delivers it
 			if (!draining) drain();
 		},
 
 		subscribe: (listener: (value: T) => void) => {
+			// The same function subscribed twice keeps one entry, so it hears each value once
 			const added = !listeners.has(listener);
 			// Added before the first call, so a `set` made in that call reaches this listener too
-			listeners.add(listener);
+			if (added) listeners.set(listener, { listener });
 			try {
 				listener(currentValue);
 			} catch (error) {
