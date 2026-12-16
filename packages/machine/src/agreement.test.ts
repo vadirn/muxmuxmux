@@ -1,0 +1,143 @@
+import { controller } from "@muxmuxmux/core";
+import { describe, expect, it } from "vitest";
+import { machine } from "./index";
+
+/** Core's controller and the machine behind one shape, so each script runs on both */
+type Subject = {
+	subscribe: (listener: (state: string) => void) => () => void;
+	move: (state: "a" | "b") => void;
+};
+
+function core(): Subject {
+	const ctrl = controller("idle", { idle: {}, a: {}, b: {} });
+	return { subscribe: ctrl.subscribe, move: (state) => ctrl.set(state) };
+}
+
+function stateMachine(): Subject {
+	const m = machine("idle", {
+		idle: { toA: (visit) => visit.to("a"), toB: (visit) => visit.to("b") },
+		a: { toB: (visit) => visit.to("b") },
+		b: { toA: (visit) => visit.to("a") },
+	});
+	return {
+		subscribe: m.subscribe,
+		move: (state) => (state === "a" ? m.toA() : m.toB()),
+	};
+}
+
+/** Each script returns what its listeners heard, with "threw" where a subscribe threw */
+const scripts: [
+	name: string,
+	run: (s: Subject) => string[],
+	heard: string[],
+][] = [
+	[
+		"an old unsubscribe after the listener subscribes again",
+		(s) => {
+			const heard: string[] = [];
+			const listener = (state: string) => heard.push(state);
+			const unsubscribe = s.subscribe(listener);
+			unsubscribe();
+			s.subscribe(listener);
+			unsubscribe();
+			s.move("a");
+			return heard;
+		},
+		["idle", "idle", "a"],
+	],
+	[
+		"a function subscribed twice, then one unsubscribe",
+		(s) => {
+			const heard: string[] = [];
+			const listener = (state: string) => heard.push(state);
+			const first = s.subscribe(listener);
+			s.subscribe(listener);
+			s.move("a");
+			first();
+			s.move("b");
+			return heard;
+		},
+		["idle", "idle", "a", "a", "b"],
+	],
+	...[true, false].map(
+		(throws): [string, (s: Subject) => string[], string[]] => [
+			`a first call that subscribes the same function, then ${throws ? "throws" : "returns and is unsubscribed"}`,
+			(s) => {
+				const heard: string[] = [];
+				let calls = 0;
+				const listener = (state: string) => {
+					heard.push(state);
+					if (++calls > 1) return;
+					s.subscribe(listener);
+					if (throws) throw new Error("boom");
+				};
+				try {
+					s.subscribe(listener)();
+				} catch {
+					heard.push("threw");
+				}
+				s.move("a");
+				return heard;
+			},
+			throws ? ["idle", "idle", "threw", "a"] : ["idle", "idle", "a"],
+		],
+	),
+	[
+		"a second subscribe of the same function that throws",
+		(s) => {
+			const heard: string[] = [];
+			let fail = false;
+			const listener = (state: string) => {
+				heard.push(state);
+				if (fail) throw new Error("boom");
+			};
+			s.subscribe(listener);
+			fail = true;
+			try {
+				s.subscribe(listener);
+			} catch {
+				heard.push("threw");
+			}
+			fail = false;
+			s.move("a");
+			return heard;
+		},
+		["idle", "idle", "threw", "a"],
+	],
+	[
+		"a listener that moves the store while another waits its turn",
+		(s) => {
+			const heard: string[] = [];
+			s.subscribe((state) => {
+				heard.push(`first ${state}`);
+				if (state === "a") s.move("b");
+			});
+			s.subscribe((state) => heard.push(`second ${state}`));
+			s.move("a");
+			return heard;
+		},
+		["first idle", "second idle", "first a", "second a", "first b", "second b"],
+	],
+	[
+		"a listener that unsubscribes another before its turn",
+		(s) => {
+			const heard: string[] = [];
+			let unsubscribe = () => {};
+			s.subscribe((state) => {
+				heard.push(`first ${state}`);
+				if (state === "a") unsubscribe();
+			});
+			unsubscribe = s.subscribe((state) => heard.push(`second ${state}`));
+			s.move("a");
+			return heard;
+		},
+		["first idle", "second idle", "first a"],
+	],
+];
+
+describe("core and the machine follow one subscription rule", () => {
+	it.each(scripts)("%s", (_name, run, heard) => {
+		expect(run(core()), "core").toEqual(heard);
+		expect(run(stateMachine()), "machine").toEqual(heard);
+	});
+});
