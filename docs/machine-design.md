@@ -57,6 +57,17 @@ Quick test: if every handler calls `set` before any `await` and starts no timer,
 - If an async `enter` rejects with its own visit's abort reason, the machine stays silent. Any other error is rethrown.
 - Locals in an async `enter` are data for that one visit.
 
+### Notification
+
+- Subscribers hear every state the machine settles on, in order. A move a subscriber makes waits until every subscriber has heard the current state.
+- So a subscriber may hear a state the machine has already left. Methods act on the state the machine is in now.
+- A subscriber that throws doesn't stop the others. The first error reaches the call that started the round, and the rest are rethrown in microtasks.
+- A subscriber that unsubscribes hears nothing more, even a state already queued for it. Queued states belong to the subscription, so subscribing again starts from the current state.
+- `subscribe` adds the subscriber before its first call, as Svelte's `writable` does. So a move made in that call reaches it too.
+- If that first call throws, the subscriber unsubscribes again before `subscribe` rethrows. A lone failed subscriber therefore stops the machine.
+- Subscribers that keep moving the machine stop at 1,000 nested levels. The next move throws before anything changes, so every subscriber ends on `get()`.
+- A core controller follows the same rules for `set`.
+
 ### Lifecycle
 
 The machine follows Svelte's `readable` store: it does work only while someone uses it.
@@ -178,6 +189,8 @@ export function useMachine(initial, states, graph) {
 | Internal start-on-subscribe                             | React guard table: 2 enters and 0 leaks, and the first render reads the getter. Without it, React 18 leaks one visit and React 19 leaks none. In the package, `react.test.tsx` checks that no `enter` runs during render, and removing `startOnSubscribe` fails it on React 19 |
 | React 18 stays in the peer range                        | On React 18.3.1 with its types, the package's tests and `@muxmuxmux/react`'s pass unchanged, and both typecheck. Without `startOnSubscribe`, React 18 runs `enter` during render and leaves one visit running after unmount |
 | `hold`                                                  | Three cases: nested child, history child, keeping a child alive while waiting on it |
+| Notification in order, through a queue                  | Issue #22: a plain loop let a subscriber's move notify everyone first, so later subscribers ended on the old state. Dropping replaced states fixed that but hid states from event handlers. Svelte's `writable` queues the same way, and XState's mailbox queues events sent during processing |
+| A loop limit of 1,000 levels                            | Without one, a ping-pong subscriber ran 2,000,000 rounds in 381 ms and grew the heap from 8 MB to 528 MB, while the old recursion threw `RangeError`. Counting all moves in a round rejected 150 moves from one call; counting depth passed them. Clearing the queue at the limit left a subscriber on an old state. Svelte 5's effect guard uses 1,000 |
 | `useMachine` in the `./react` subpath                   | Reasoning, not a test: the start-on-subscribe option stays private to one package, and users without React pay nothing. Cost: `@muxmuxmux/react` stops being the only React binding |
 | Full guide in the machine's skill, quick test in core's | Reasoning, not a test: the full guide lives once. Core's skill keeps only the quick test and a pointer, because the version-matched skill loaders read installed packages only, so an agent with core alone never sees the machine's skill |
 

@@ -58,7 +58,7 @@ upload.get(); // "idle" | "uploading" | "failed"
 const unsubscribe = upload.subscribe((state) => render(state));
 ```
 
-`subscribe` calls the listener right away with the current state, then on every change. `set` with the current state notifies nobody.
+`subscribe` calls the listener right away with the current state, then on every change. `set` with the current state notifies nobody. A `set` made inside a listener waits until every listener has heard the current state, so each listener hears every state in order.
 
 In Svelte, `$upload` is the current state.
 

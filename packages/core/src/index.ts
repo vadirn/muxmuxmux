@@ -2,13 +2,57 @@
 // biome-ignore lint/suspicious/noExplicitAny: needed for generic controllers
 const controllerMethods = new WeakMap<any, Methods>();
 
+/** How deep subscribers may nest `set` calls before a loop is assumed, as in Svelte 5's effect guard */
+const MAX_UPDATE_DEPTH = 1000;
+
+/** Throws the first error to the caller and reports the rest in microtasks, so none is lost */
+function rethrow(errors: unknown[]) {
+	for (const error of errors.slice(1)) {
+		queueMicrotask(() => {
+			throw error;
+		});
+	}
+	if (errors.length > 0) throw errors[0];
+}
+
 /**
  * Creates an observable
  * @internal
  */
 function store<T>(initialValue: T): Store<T> {
-	const listeners = new Set<(value: T) => void>();
+	type Entry = { listener: (value: T) => void };
+	// One entry per subscription, so a listener that leaves and rejoins drops what was queued before
+	const listeners = new Map<(value: T) => void, Entry>();
 	let currentValue = initialValue;
+	// Deliveries wait here, so every listener hears every value in the order it was set
+	const queue: { entry: Entry; value: T; depth: number }[] = [];
+	let draining = false;
+	// Depth of the delivery now running: a `set` made inside it goes one level deeper
+	let depth = 0;
+	let overflow: Error | undefined;
+
+	function drain() {
+		draining = true;
+		overflow = undefined;
+		const errors: unknown[] = [];
+		// An array iterator also visits what a listener's `set` appends during the loop
+		for (const { entry, value, depth: level } of queue) {
+			if (listeners.get(entry.listener) !== entry) continue;
+			depth = level;
+			try {
+				entry.listener(value);
+			} catch (error) {
+				errors.push(error);
+			}
+		}
+		queue.length = 0;
+		draining = false;
+		depth = 0;
+		// A listener may catch the loop error, so the caller gets it regardless
+		rethrow(
+			overflow ? [overflow, ...errors.filter((e) => e !== overflow)] : errors,
+		);
+	}
 
 	return {
 		get: () => currentValue,
@@ -16,13 +60,34 @@ function store<T>(initialValue: T): Store<T> {
 		set: (newValue: T) => {
 			if (Object.is(currentValue, newValue)) return;
 
+			const level = draining ? depth + 1 : 0;
+			// Refused before anything changes, so every listener still ends on `get()`
+			if (level > MAX_UPDATE_DEPTH) {
+				overflow ??= new Error(
+					`Maximum update depth exceeded: subscribers set state ${MAX_UPDATE_DEPTH} levels deep, likely in a loop`,
+				);
+				throw overflow;
+			}
 			currentValue = newValue;
-			for (const listener of listeners) listener(newValue);
+			for (const entry of listeners.values()) {
+				queue.push({ entry, value: newValue, depth: level });
+			}
+			// A `set` made by a listener returns here; the running drain delivers it
+			if (!draining) drain();
 		},
 
 		subscribe: (listener: (value: T) => void) => {
-			listener(currentValue);
-			listeners.add(listener);
+			// The same function subscribed twice keeps one entry, so it hears each value once
+			const added = !listeners.has(listener);
+			// Added before the first call, so a `set` made in that call reaches this listener too
+			if (added) listeners.set(listener, { listener });
+			try {
+				listener(currentValue);
+			} catch (error) {
+				// A failed subscribe returns no unsubscribe, so it must leave nothing behind
+				if (added) listeners.delete(listener);
+				throw error;
+			}
 			return () => listeners.delete(listener);
 		},
 	};
@@ -135,6 +200,8 @@ type StateMethods = Record<string, AnyFn> & {
 /**
  * An observable value. `set` skips a value equal to the current one (`Object.is`).
  * `subscribe` calls the listener right away, then on every change, and returns an unsubscribe function.
+ * A `set` made inside a listener waits until every listener has heard the current value,
+ * so each listener hears every value in order. Past 1,000 nested levels, `set` throws.
  */
 export type Store<T> = {
 	get: () => T;

@@ -75,6 +75,19 @@ type Internals = {
 };
 const internals = new WeakMap<object, Internals>();
 
+/** How deep subscribers may nest moves before a loop is assumed, as in Svelte 5's effect guard */
+const MAX_UPDATE_DEPTH = 1000;
+
+/** Throws the first error to the caller and reports the rest in microtasks, so none is lost */
+function rethrow(errors: unknown[]) {
+	for (const error of errors.slice(1)) {
+		queueMicrotask(() => {
+			throw error;
+		});
+	}
+	if (errors.length > 0) throw errors[0];
+}
+
 type AnyVisit = {
 	state: string;
 	abort: AbortController;
@@ -94,6 +107,10 @@ type AnyVisit = {
  * machine, and the current state's `enter` runs. When the last subscriber leaves, the current visit
  * aborts. A later subscriber re-enters the current state. A call on a stopped machine runs with a
  * dead visit, so it moves nothing.
+ *
+ * Subscribers hear every state the machine settles on, in order. A move a subscriber makes waits
+ * until every subscriber has heard the current state, so a subscriber may hear a state the machine
+ * has already left. Methods always act on the state the machine is in now.
  *
  * @param initial - The starting state
  * @param states - State name → method name → `(visit, ...args) => result`, plus an optional `enter`
@@ -142,9 +159,52 @@ export function machine<
 
 	if (edges) checkGraph(edges, table);
 
-	function notify(state: string) {
-		for (const { listener } of [...listeners]) listener(state);
-		for (const watcher of [...watchers]) watcher(state);
+	// Deliveries wait here, so every subscriber hears every state in the order the machine reached it
+	const queue: {
+		to: { listener: (state: string) => void } | ((state: string) => void);
+		state: string;
+		depth: number;
+	}[] = [];
+	let draining = false;
+	// Depth of the delivery now running: a move made inside it goes one level deeper
+	let depth = 0;
+	let overflow: Error | undefined;
+
+	function notify(state: string, level: number) {
+		for (const entry of listeners) {
+			queue.push({ to: entry, state, depth: level });
+		}
+		for (const watcher of watchers) {
+			queue.push({ to: watcher, state, depth: level });
+		}
+		// A move made by a subscriber returns here; the running drain delivers it
+		if (!draining) drain();
+	}
+
+	function drain() {
+		draining = true;
+		overflow = undefined;
+		const errors: unknown[] = [];
+		// An array iterator also visits what a subscriber's move appends during the loop
+		for (const { to, state, depth: level } of queue) {
+			const live =
+				typeof to === "function" ? watchers.has(to) : listeners.has(to);
+			if (!live) continue;
+			depth = level;
+			try {
+				if (typeof to === "function") to(state);
+				else to.listener(state);
+			} catch (error) {
+				errors.push(error);
+			}
+		}
+		queue.length = 0;
+		draining = false;
+		depth = 0;
+		// A subscriber may catch the loop error, so the caller gets it regardless
+		rethrow(
+			overflow ? [overflow, ...errors.filter((e) => e !== overflow)] : errors,
+		);
 	}
 
 	function createVisit(state: string, live: boolean): AnyVisit {
@@ -185,14 +245,23 @@ export function machine<
 	}
 
 	function enter(target: string): AnyVisit {
+		// A move inside `enter` keeps its caller's level, so it adds no depth
+		const level = draining ? depth + 1 : 0;
+		// Refused before the old visit aborts, so every subscriber still ends on `get()`
+		if (level > MAX_UPDATE_DEPTH) {
+			overflow ??= new Error(
+				`Maximum update depth exceeded: subscribers moved the machine ${MAX_UPDATE_DEPTH} levels deep, likely in a loop`,
+			);
+			throw overflow;
+		}
 		current.abort.abort();
 		const visit = createVisit(target, true);
 		current = visit;
 		runEnter(visit);
-		// A move made inside enter has already notified
+		// A move made inside enter has already notified, or queued its notification
 		if (current === visit && notified !== target) {
 			notified = target;
-			notify(target);
+			notify(target, level);
 		}
 		return visit;
 	}
@@ -219,11 +288,19 @@ export function machine<
 		subscribe: (listener: (state: string) => void) => {
 			start();
 			const entry = { listener };
-			listener(current.state);
-			listeners.add(entry);
-			return () => {
+			const unsubscribe = () => {
 				if (listeners.delete(entry) && listeners.size === 0) stop();
 			};
+			// Added before the first call, so a move made in that call reaches this subscriber too
+			listeners.add(entry);
+			try {
+				listener(current.state);
+			} catch (error) {
+				// A failed subscribe returns no unsubscribe, so it unsubscribes itself
+				unsubscribe();
+				throw error;
+			}
+			return unsubscribe;
 		},
 	};
 	for (const methods of Object.values(table)) {

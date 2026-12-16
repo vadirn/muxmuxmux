@@ -181,6 +181,252 @@ describe("machine", () => {
 	});
 });
 
+describe("notification order", () => {
+	const redirect = () =>
+		machine("idle", {
+			idle: { go: (visit) => visit.to("a") },
+			a: { next: (visit) => visit.to("b") },
+			b: { next: (visit) => visit.to("idle") },
+		});
+
+	const pingPong = () =>
+		machine("idle", {
+			idle: { go: (visit) => visit.to("ping") },
+			ping: { flip: (visit) => visit.to("pong") },
+			pong: { flip: (visit) => visit.to("ping") },
+		});
+
+	it("tells every subscriber every state in order when a subscriber moves the machine", () => {
+		const m = redirect();
+		const first: string[] = [];
+		const later: string[] = [];
+		m.subscribe((state) => {
+			first.push(state);
+			if (state === "a") m.next();
+		});
+		m.subscribe((state) => later.push(state));
+
+		m.go();
+		expect(first).toEqual(["idle", "a", "b"]);
+		expect(later).toEqual(["idle", "a", "b"]);
+		expect(m.get()).toBe("b");
+	});
+
+	it("runs a method a subscriber calls on the state the machine is in at the call", () => {
+		const m = redirect();
+		m.subscribe((state) => {
+			if (state === "a") m.next();
+		});
+		m.subscribe((state) => {
+			if (state === "a") m.next();
+		});
+
+		m.go();
+		// Both heard "a"; the second call found the machine in "b"
+		expect(m.get()).toBe("idle");
+	});
+
+	it("keeps a move inside enter to one state while a subscriber's move waits its turn", () => {
+		const m = machine("idle", {
+			idle: { go: (visit) => visit.to("a") },
+			a: { next: (visit) => visit.to("check") },
+			check: { enter: (visit) => visit.to("ready") },
+			ready: {},
+		});
+		const later: string[] = [];
+		m.subscribe((state) => {
+			if (state === "a") m.next();
+		});
+		m.subscribe((state) => later.push(state));
+
+		m.go();
+		expect(later).toEqual(["idle", "a", "ready"]);
+	});
+
+	it("resolves when for a state a subscriber moved the machine past", async () => {
+		const m = redirect();
+		m.subscribe((state) => {
+			if (state === "a") m.next();
+		});
+		const reachedA = vi.fn();
+		void when(m, "a").then(reachedA);
+
+		m.go();
+		await tick();
+		expect(reachedA).toHaveBeenCalled();
+	});
+
+	it("tells a subscriber the state it moved the machine to during its first call", () => {
+		const m = redirect();
+		m.go();
+		const heard: string[] = [];
+		m.subscribe((state) => {
+			heard.push(state);
+			if (state === "a") m.next();
+		});
+
+		expect(heard).toEqual(["a", "b"]);
+		expect(m.get()).toBe("b");
+	});
+
+	it("unsubscribes again when the first call throws, so the machine stops", () => {
+		let signal: AbortSignal | undefined;
+		const m = machine("a", {
+			a: {
+				enter: (visit) => {
+					signal = visit.signal;
+				},
+			},
+		});
+		const listener = vi.fn(() => {
+			throw new Error("boom");
+		});
+
+		expect(() => m.subscribe(listener)).toThrow("boom");
+		expect(signal?.aborted).toBe(true);
+		expect(listener).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps notifying when a subscriber throws, then rethrows to the caller", () => {
+		const m = machine("idle", {
+			idle: { go: (visit) => visit.to("done") },
+			done: {},
+		});
+		const later: string[] = [];
+		m.subscribe((state) => {
+			if (state === "done") throw new Error("boom");
+		});
+		m.subscribe((state) => later.push(state));
+
+		expect(() => m.go()).toThrow("boom");
+		expect(later).toEqual(["idle", "done"]);
+	});
+
+	it("throws the first subscriber error and rethrows the rest in microtasks", async () => {
+		let thrown: unknown;
+		const caught = await catchRethrown(async () => {
+			const m = machine("idle", {
+				idle: { go: (visit) => visit.to("done") },
+				done: {},
+			});
+			m.subscribe((state) => {
+				if (state === "done") throw new Error("first");
+			});
+			m.subscribe((state) => {
+				if (state === "done") throw new Error("second");
+			});
+			try {
+				m.go();
+			} catch (error) {
+				thrown = error;
+			}
+			await tick();
+		});
+		expect(String(thrown)).toBe("Error: first");
+		expect(caught.map(String)).toEqual(["Error: second"]);
+	});
+
+	it("skips a subscriber that unsubscribed before its turn", () => {
+		const m = machine("idle", {
+			idle: { go: (visit) => visit.to("a") },
+			a: {},
+		});
+		const later: string[] = [];
+		let unsubscribe = noop;
+		m.subscribe((state) => {
+			if (state === "a") unsubscribe();
+		});
+		unsubscribe = m.subscribe((state) => later.push(state));
+
+		m.go();
+		expect(later).toEqual(["idle"]);
+	});
+
+	it("skips deliveries queued before a subscriber left, even when it subscribes again", () => {
+		const m = redirect();
+		const heard: string[] = [];
+		const listener = (state: string) => heard.push(state);
+		let unsubscribe = noop;
+		m.subscribe((state) => {
+			if (state !== "a") return;
+			unsubscribe();
+			m.next();
+			unsubscribe = m.subscribe(listener);
+		});
+		unsubscribe = m.subscribe(listener);
+
+		m.go();
+		expect(heard).toEqual(["idle", "b"]);
+		expect(m.get()).toBe("b");
+	});
+
+	it("throws when subscribers move the machine in a loop, and leaves every subscriber on the current state", () => {
+		const m = pingPong();
+		let first = "";
+		let last = "";
+		m.subscribe((state) => {
+			first = state;
+		});
+		m.subscribe(() => m.flip());
+		m.subscribe((state) => {
+			last = state;
+		});
+
+		expect(() => m.go()).toThrow(/update depth/);
+		expect(first).toBe(m.get());
+		expect(last).toBe(m.get());
+	});
+
+	it("throws to the caller even when the looping subscriber catches the error", () => {
+		const m = pingPong();
+		m.subscribe(() => {
+			try {
+				m.flip();
+			} catch {}
+		});
+
+		expect(() => m.go()).toThrow(/update depth/);
+	});
+
+	it("allows subscriber moves 1,000 levels deep, and refuses the next level", () => {
+		/** Each flip comes from a subscriber hearing the previous one, so it goes one level deeper */
+		const flipping = (levels: number) => {
+			const m = pingPong();
+			let flips = 0;
+			m.subscribe((state) => {
+				if (state === "idle" || flips >= levels) return;
+				flips++;
+				m.flip();
+			});
+			return m;
+		};
+
+		const deepest = flipping(1000);
+		deepest.go();
+		expect(deepest.get()).toBe("ping");
+
+		const tooDeep = flipping(1001);
+		expect(() => tooDeep.go()).toThrow(/update depth/);
+		expect(tooDeep.get()).toBe("ping");
+	});
+
+	it("counts depth, not moves: one subscriber call may move any number of times", () => {
+		const m = pingPong();
+		const later: string[] = [];
+		let done = false;
+		m.subscribe((state) => {
+			if (state !== "ping" || done) return;
+			done = true;
+			for (let i = 0; i < 1500; i++) m.flip();
+		});
+		m.subscribe((state) => later.push(state));
+
+		m.go();
+		expect(later).toHaveLength(1502);
+		expect(later.at(-1)).toBe(m.get());
+	});
+});
+
 describe("graph", () => {
 	it("throws on an unlisted move", () => {
 		const strict = machine(

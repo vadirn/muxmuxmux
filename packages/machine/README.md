@@ -42,6 +42,7 @@ A machine is a store of the state name, plus one method per name that any state 
 - **Moves.** `visit.to(target)` moves only while the visit is current. After the machine leaves, a late `visit.to` does nothing. So a request that fails after a cancel cannot move the machine to `failed`.
 - **Entry.** `enter(visit)` runs on every entry into its state. `visit.signal` aborts when the visit ends.
 - **Lifecycle.** Like a Svelte `readable` store, the machine works only while used. The first subscriber or call starts it. The last unsubscribe aborts the current visit. `get()` never starts it.
+- **Order.** Subscribers hear every state the machine settles on, in order. A move a subscriber makes waits until every subscriber has heard the current state. Methods act on the state the machine is in now.
 
 ## Waiting
 

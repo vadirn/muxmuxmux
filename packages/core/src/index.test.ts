@@ -116,6 +116,199 @@ describe("controller", () => {
 	});
 });
 
+describe("notification order", () => {
+	/** A controller whose subscriber walks s1 → s2 → … one level deeper per step */
+	function chain(levels: number) {
+		const states = Object.fromEntries(
+			Array.from({ length: levels + 2 }, (_, i) => [`s${i}`, {}]),
+		);
+		const ctrl = controller("s0", states);
+		ctrl.subscribe((state) => {
+			const step = Number(String(state).slice(1));
+			if (step >= 1 && step <= levels) ctrl.set(`s${step + 1}`);
+		});
+		return ctrl;
+	}
+
+	it("should notify every subscriber of every state in order when a subscriber sets state", () => {
+		const ctrl = controller("idle", { idle: {}, a: {}, b: {} });
+		const first: string[] = [];
+		const later: string[] = [];
+		ctrl.subscribe((state) => {
+			first.push(state);
+			if (state === "a") ctrl.set("b");
+		});
+		ctrl.subscribe((state) => later.push(state));
+
+		ctrl.set("a");
+		expect(first).toEqual(["idle", "a", "b"]);
+		expect(later).toEqual(["idle", "a", "b"]);
+		expect(ctrl.get()).toBe("b");
+	});
+
+	it("should let a listener that sets state during its first call hear the new state", () => {
+		const ctrl = controller("a", { a: {}, b: {} });
+		const heard: string[] = [];
+		ctrl.subscribe((state) => {
+			heard.push(state);
+			if (state === "a") ctrl.set("b");
+		});
+
+		expect(heard).toEqual(["a", "b"]);
+		expect(ctrl.get()).toBe("b");
+	});
+
+	it("should leave nothing subscribed when the first call throws", () => {
+		const ctrl = controller("a", { a: {}, b: {} });
+		const listener = vi.fn(() => {
+			throw new Error("boom");
+		});
+
+		expect(() => ctrl.subscribe(listener)).toThrow("boom");
+		ctrl.set("b");
+		expect(listener).toHaveBeenCalledTimes(1);
+	});
+
+	it("should keep notifying when a subscriber throws, then rethrow its error", () => {
+		const ctrl = controller("idle", { idle: {}, done: {} });
+		const later: string[] = [];
+		ctrl.subscribe((state) => {
+			if (state === "done") throw new Error("boom");
+		});
+		ctrl.subscribe((state) => later.push(state));
+
+		expect(() => ctrl.set("done")).toThrow("boom");
+		expect(later).toEqual(["idle", "done"]);
+	});
+
+	it("should throw the first subscriber error and report the rest in microtasks", () => {
+		const ctrl = controller("idle", { idle: {}, done: {} });
+		ctrl.subscribe((state) => {
+			if (state === "done") throw new Error("first");
+		});
+		ctrl.subscribe((state) => {
+			if (state === "done") throw new Error("second");
+		});
+		const reported: unknown[] = [];
+		const spy = vi
+			.spyOn(globalThis, "queueMicrotask")
+			.mockImplementation((callback) => {
+				try {
+					callback();
+				} catch (error) {
+					reported.push(error);
+				}
+			});
+		try {
+			expect(() => ctrl.set("done")).toThrow("first");
+		} finally {
+			spy.mockRestore();
+		}
+		expect(reported.map(String)).toEqual(["Error: second"]);
+	});
+
+	it("should skip a subscriber that unsubscribed before its turn", () => {
+		const ctrl = controller("idle", { idle: {}, a: {} });
+		const later: string[] = [];
+		let unsubscribe = () => {};
+		ctrl.subscribe((state) => {
+			if (state === "a") unsubscribe();
+		});
+		unsubscribe = ctrl.subscribe((state) => later.push(state));
+
+		ctrl.set("a");
+		expect(later).toEqual(["idle"]);
+	});
+
+	it("should notify a function subscribed twice once per value", () => {
+		const ctrl = controller("idle", { idle: {}, a: {} });
+		const listener = vi.fn();
+		ctrl.subscribe(listener);
+		ctrl.subscribe(listener);
+
+		ctrl.set("a");
+		expect(listener.mock.calls).toEqual([["idle"], ["idle"], ["a"]]);
+	});
+
+	it("should skip deliveries queued before a listener left, even when it subscribes again", () => {
+		const ctrl = controller("idle", { idle: {}, a: {}, b: {} });
+		const heard: string[] = [];
+		const listener = (state: string) => heard.push(state);
+		let unsubscribe = () => {};
+		ctrl.subscribe((state) => {
+			if (state !== "a") return;
+			unsubscribe();
+			ctrl.set("b");
+			unsubscribe = ctrl.subscribe(listener);
+		});
+		unsubscribe = ctrl.subscribe(listener);
+
+		ctrl.set("a");
+		expect(heard).toEqual(["idle", "b"]);
+		expect(ctrl.get()).toBe("b");
+	});
+
+	it("should throw when subscribers set state in a loop, and leave every subscriber on the current state", () => {
+		const ctrl = controller("idle", { idle: {}, ping: {}, pong: {} });
+		let first = "";
+		let last = "";
+		ctrl.subscribe((state) => {
+			first = state;
+		});
+		ctrl.subscribe((state) => {
+			if (state === "ping") ctrl.set("pong");
+			if (state === "pong") ctrl.set("ping");
+		});
+		ctrl.subscribe((state) => {
+			last = state;
+		});
+
+		expect(() => ctrl.set("ping")).toThrow(/update depth/);
+		expect(first).toBe(ctrl.get());
+		expect(last).toBe(ctrl.get());
+
+		// The store keeps working once the loop is cut
+		ctrl.set("idle");
+		expect(last).toBe("idle");
+	});
+
+	it("should throw to the caller even when the looping subscriber catches the error", () => {
+		const ctrl = controller("idle", { idle: {}, ping: {}, pong: {} });
+		ctrl.subscribe((state) => {
+			try {
+				if (state === "ping") ctrl.set("pong");
+				if (state === "pong") ctrl.set("ping");
+			} catch {}
+		});
+
+		expect(() => ctrl.set("ping")).toThrow(/update depth/);
+	});
+
+	it("should allow a chain of subscriber sets 1,000 levels deep, and refuse the next level", () => {
+		const deepest = chain(1000);
+		deepest.set("s1");
+		expect(deepest.get()).toBe("s1001");
+
+		const tooDeep = chain(1001);
+		expect(() => tooDeep.set("s1")).toThrow(/update depth/);
+		expect(tooDeep.get()).toBe("s1001");
+	});
+
+	it("should count depth, not sets: one subscriber call may set any number of times", () => {
+		const ctrl = controller("idle", { idle: {}, start: {}, x: {}, y: {} });
+		const later: string[] = [];
+		ctrl.subscribe((state) => {
+			if (state !== "start") return;
+			for (let i = 0; i < 1500; i++) ctrl.set(i % 2 ? "x" : "y");
+		});
+		ctrl.subscribe((state) => later.push(state));
+
+		ctrl.set("start");
+		expect(later).toHaveLength(1502);
+		expect(later.at(-1)).toBe(ctrl.get());
+	});
+});
+
 describe("Type inference", () => {
 	it("should properly type controller state values", () => {
 		const ctrl = controller("idle", {
