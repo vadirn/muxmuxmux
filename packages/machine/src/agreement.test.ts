@@ -10,6 +10,8 @@ type Subject = {
 
 function core(): Subject {
 	const ctrl = controller("idle", { idle: {}, a: {}, b: {} });
+	// Matches the machine's keeper below, so both stores hold the same subscriptions
+	ctrl.subscribe(() => {});
 	return { subscribe: ctrl.subscribe, move: (state) => ctrl.set(state) };
 }
 
@@ -19,6 +21,9 @@ function stateMachine(): Subject {
 		a: { toB: (visit) => visit.to("b") },
 		b: { toA: (visit) => visit.to("a") },
 	});
+	// A stopped machine ignores moves, and core never stops. This keeper keeps the machine
+	// running, so the scripts compare only the subscription rule; the lifecycle has its own tests
+	m.subscribe(() => {});
 	return {
 		subscribe: m.subscribe,
 		move: (state) => (state === "a" ? m.toA() : m.toB()),
@@ -117,6 +122,26 @@ const scripts: [
 			return heard;
 		},
 		["first idle", "second idle", "first a", "second a", "first b", "second b"],
+	],
+	[
+		"a listener that unsubscribes itself, moves, then subscribes again",
+		(s) => {
+			const heard: string[] = [];
+			let unsubscribe = () => {};
+			let done = false;
+			const listener = (state: string) => {
+				heard.push(state);
+				if (state !== "a" || done) return;
+				done = true;
+				unsubscribe();
+				s.move("b");
+				unsubscribe = s.subscribe(listener);
+			};
+			unsubscribe = s.subscribe(listener);
+			s.move("a");
+			return heard;
+		},
+		["idle", "a", "b"],
 	],
 	[
 		"a listener that unsubscribes another before its turn",
