@@ -255,6 +255,28 @@ describe("notification order", () => {
 		expect(listener.mock.calls).toEqual([["idle"], ["idle"], ["a"]]);
 	});
 
+	it("should keep the later subscription when the first call ends its own and subscribes again", () => {
+		for (const throws of [false, true]) {
+			const ctrl = controller("idle", { idle: {}, a: {} });
+			const heard: string[] = [];
+			let calls = 0;
+			const listener = (state: string) => {
+				heard.push(state);
+				if (++calls > 1) return;
+				// The nested subscribe shares this subscription, so its unsubscribe ends it
+				ctrl.subscribe(listener)();
+				ctrl.subscribe(listener);
+				if (throws) throw new Error("boom");
+			};
+			const subscribe = () => ctrl.subscribe(listener);
+			if (throws) expect(subscribe).toThrow("boom");
+			else subscribe()();
+
+			ctrl.set("a");
+			expect(heard, `throws: ${throws}`).toEqual(["idle", "idle", "idle", "a"]);
+		}
+	});
+
 	it("should skip deliveries queued before a listener left, even when it subscribes again", () => {
 		const ctrl = controller("idle", { idle: {}, a: {}, b: {} });
 		const heard: string[] = [];
