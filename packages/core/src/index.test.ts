@@ -230,6 +230,31 @@ describe("notification order", () => {
 		expect(listener.mock.calls).toEqual([["idle"], ["idle"], ["a"]]);
 	});
 
+	it("should let either unsubscribe remove a function subscribed twice", () => {
+		for (const which of ["first", "second"]) {
+			const ctrl = controller("idle", { idle: {}, a: {} });
+			const listener = vi.fn();
+			const first = ctrl.subscribe(listener);
+			const second = ctrl.subscribe(listener);
+			(which === "first" ? first : second)();
+
+			ctrl.set("a");
+			expect(listener.mock.calls, which).toEqual([["idle"], ["idle"]]);
+		}
+	});
+
+	it("should ignore an old unsubscribe after the listener subscribes again", () => {
+		const ctrl = controller("idle", { idle: {}, a: {} });
+		const listener = vi.fn();
+		const unsubscribe = ctrl.subscribe(listener);
+		unsubscribe();
+		ctrl.subscribe(listener);
+		unsubscribe();
+
+		ctrl.set("a");
+		expect(listener.mock.calls).toEqual([["idle"], ["idle"], ["a"]]);
+	});
+
 	it("should skip deliveries queued before a listener left, even when it subscribes again", () => {
 		const ctrl = controller("idle", { idle: {}, a: {}, b: {} });
 		const heard: string[] = [];

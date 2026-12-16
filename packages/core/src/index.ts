@@ -77,18 +77,23 @@ function store<T>(initialValue: T): Store<T> {
 		},
 
 		subscribe: (listener: (value: T) => void) => {
-			// The same function subscribed twice keeps one entry, so it hears each value once
-			const added = !listeners.has(listener);
+			// The same function subscribed twice shares one entry, so a `set` calls it once
+			const existing = listeners.get(listener);
+			const entry = existing ?? { listener };
 			// Added before the first call, so a `set` made in that call reaches this listener too
-			if (added) listeners.set(listener, { listener });
+			listeners.set(listener, entry);
+			// Removes only this entry, so an old unsubscribe leaves a later subscription alone
+			const unsubscribe = () => {
+				if (listeners.get(listener) === entry) listeners.delete(listener);
+			};
 			try {
 				listener(currentValue);
 			} catch (error) {
-				// A failed subscribe returns no unsubscribe, so it must leave nothing behind
-				if (added) listeners.delete(listener);
+				// A failed subscribe returns no unsubscribe, so it ends the subscription it added
+				if (!existing) unsubscribe();
 				throw error;
 			}
-			return () => listeners.delete(listener);
+			return unsubscribe;
 		},
 	};
 }
@@ -200,6 +205,7 @@ type StateMethods = Record<string, AnyFn> & {
 /**
  * An observable value. `set` skips a value equal to the current one (`Object.is`).
  * `subscribe` calls the listener right away, then on every change, and returns an unsubscribe function.
+ * That function removes only its own subscription, even after the same listener subscribes again.
  * A `set` made inside a listener waits until every listener has heard the current value,
  * so each listener hears every value in order. Past 1,000 nested levels, `set` throws.
  */
