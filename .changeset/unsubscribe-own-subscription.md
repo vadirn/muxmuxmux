@@ -1,5 +1,5 @@
 ---
-"@muxmuxmux/core": patch
+"@muxmuxmux/core": minor
 ---
 
-The unsubscribe function that `subscribe` returns now removes only its own subscription. Before, it removed the listener by function. So after a listener unsubscribed and subscribed again, the old unsubscribe function removed the new subscription. A listener subscribed while already subscribed still shares that subscription, and either unsubscribe function removes it.
+Each `subscribe` call now makes its own subscription, as Svelte's `writable` and `@muxmuxmux/machine` already do. A listener subscribed twice now hears each change twice; before, the second call joined the first subscription. Each unsubscribe function ends only its own subscription. Before, it removed the listener by function, so an old unsubscribe could end a newer subscription. If a listener's first call throws, `subscribe` ends only the subscription that call made.

@@ -13,7 +13,7 @@ describe("controller", () => {
 
 		// Immediate subscriber notification
 		const subscriber = vi.fn();
-		ctrl.subscribe(subscriber);
+		const unsubscribe = ctrl.subscribe(subscriber);
 		expect(subscriber).toHaveBeenCalledWith("idle");
 		subscriber.mockClear();
 
@@ -23,8 +23,7 @@ describe("controller", () => {
 		expect(subscriber).toHaveBeenCalledWith("running");
 
 		// Unsubscribe stops notifications
-		const unsubscribe = ctrl.subscribe(subscriber);
-		subscriber.mockClear(); // Clear the immediate call
+		subscriber.mockClear();
 		unsubscribe();
 		ctrl.set("idle");
 		expect(subscriber).not.toHaveBeenCalled();
@@ -237,17 +236,17 @@ describe("notification order", () => {
 		expect(later).toEqual(["idle"]);
 	});
 
-	it("should notify a function subscribed twice once per value", () => {
+	it("should notify a function subscribed twice once per subscription", () => {
 		const ctrl = controller("idle", { idle: {}, a: {} });
 		const listener = vi.fn();
 		ctrl.subscribe(listener);
 		ctrl.subscribe(listener);
 
 		ctrl.set("a");
-		expect(listener.mock.calls).toEqual([["idle"], ["idle"], ["a"]]);
+		expect(listener.mock.calls).toEqual([["idle"], ["idle"], ["a"], ["a"]]);
 	});
 
-	it("should let either unsubscribe remove a function subscribed twice", () => {
+	it("should let each unsubscribe of a function subscribed twice end only its own subscription", () => {
 		for (const which of ["first", "second"]) {
 			const ctrl = controller("idle", { idle: {}, a: {} });
 			const listener = vi.fn();
@@ -256,7 +255,7 @@ describe("notification order", () => {
 			(which === "first" ? first : second)();
 
 			ctrl.set("a");
-			expect(listener.mock.calls, which).toEqual([["idle"], ["idle"]]);
+			expect(listener.mock.calls, which).toEqual([["idle"], ["idle"], ["a"]]);
 		}
 	});
 
@@ -272,7 +271,7 @@ describe("notification order", () => {
 		expect(listener.mock.calls).toEqual([["idle"], ["idle"], ["a"]]);
 	});
 
-	it("should keep the later subscription when the first call ends its own and subscribes again", () => {
+	it("should keep a subscription the first call made after the calling subscription ends", () => {
 		for (const throws of [false, true]) {
 			const ctrl = controller("idle", { idle: {}, a: {} });
 			const heard: string[] = [];
@@ -280,8 +279,6 @@ describe("notification order", () => {
 			const listener = (state: string) => {
 				heard.push(state);
 				if (++calls > 1) return;
-				// The nested subscribe shares this subscription, so its unsubscribe ends it
-				ctrl.subscribe(listener)();
 				ctrl.subscribe(listener);
 				if (throws) throw new Error("boom");
 			};
@@ -290,7 +287,7 @@ describe("notification order", () => {
 			else subscribe()();
 
 			ctrl.set("a");
-			expect(heard, `throws: ${throws}`).toEqual(["idle", "idle", "idle", "a"]);
+			expect(heard, `throws: ${throws}`).toEqual(["idle", "idle", "a"]);
 		}
 	});
 
