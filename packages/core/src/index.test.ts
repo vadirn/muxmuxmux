@@ -169,6 +169,23 @@ describe("notification order", () => {
 		expect(listener).toHaveBeenCalledTimes(1);
 	});
 
+	it("should keep the earlier subscription when a second subscribe of the same function throws", () => {
+		const ctrl = controller("idle", { idle: {}, a: {} });
+		const heard: string[] = [];
+		let fail = false;
+		const listener = (state: string) => {
+			heard.push(state);
+			if (fail) throw new Error("boom");
+		};
+		ctrl.subscribe(listener);
+		fail = true;
+		expect(() => ctrl.subscribe(listener)).toThrow("boom");
+		fail = false;
+
+		ctrl.set("a");
+		expect(heard).toEqual(["idle", "idle", "a"]);
+	});
+
 	it("should keep notifying when a subscriber throws, then rethrow its error", () => {
 		const ctrl = controller("idle", { idle: {}, done: {} });
 		const later: string[] = [];
