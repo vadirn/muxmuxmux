@@ -66,7 +66,7 @@ Checking `get()` does not narrow method types. Narrow the call's result instead.
 - `set` ignores a state equal to the current one (`Object.is`), so subscribers don't fire.
 - `subscribe(listener)` calls the listener right away with the current state, then on every change. It returns an unsubscribe function, which removes only its own subscription. Once that subscription has ended, the function does nothing, even after the listener subscribes again.
 - Each `subscribe` call makes its own subscription, as in Svelte's `writable`. A listener subscribed twice hears each change twice, and each unsubscribe function ends one of those subscriptions.
-- If the listener's first call throws, `subscribe` ends the subscription it added, then rethrows. Every other subscription stays, even of the same function, and nothing else the call did is undone.
+- If the listener's first call throws, `subscribe` ends the subscription it added, then rethrows. Every other subscription stays, even of the same function, and nothing else the call did is undone. This holds for another listener's error too, when it reaches a `set` the first call made. A listener that catches the error keeps its subscription.
 - A `set` made inside a listener waits until every listener has heard the current state. So each listener hears every state, in order, and ends on `get()`.
 - A listener that throws doesn't stop the others. The first error reaches the `set` that started the round.
 - Listeners that keep calling `set` stop at 1,000 nested levels: the next `set` throws instead of looping forever.

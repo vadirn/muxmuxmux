@@ -87,6 +87,37 @@ const scripts: [
 			throws ? ["idle", "idle", "threw", "a"] : ["idle", "idle", "a"],
 		],
 	),
+	...[false, true].map(
+		(catches): [string, (s: Subject) => string[], string[]] => [
+			`a first call whose move makes another listener throw, ${catches ? "caught" : "not caught"}`,
+			(s) => {
+				const heard: string[] = [];
+				s.subscribe((state) => {
+					if (state === "a") throw new Error("boom");
+				});
+				let first = true;
+				const listener = (state: string) => {
+					heard.push(state);
+					if (!first) return;
+					first = false;
+					// The error passes through this call, so it ends the subscription unless caught here
+					try {
+						s.move("a");
+					} catch (error) {
+						if (!catches) throw error;
+					}
+				};
+				try {
+					s.subscribe(listener);
+				} catch {
+					heard.push("threw");
+				}
+				s.move("b");
+				return heard;
+			},
+			catches ? ["idle", "a", "b"] : ["idle", "a", "threw"],
+		],
+	),
 	[
 		"a second subscribe of the same function that throws",
 		(s) => {
