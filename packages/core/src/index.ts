@@ -21,8 +21,8 @@ function rethrow(errors: unknown[]) {
  */
 function store<T>(initialValue: T): Store<T> {
 	type Entry = { listener: (value: T) => void };
-	// One entry per subscription, so a listener that leaves and rejoins drops what was queued before
-	const listeners = new Map<(value: T) => void, Entry>();
+	// One entry per `subscribe` call, so a listener that leaves and rejoins drops what was queued before
+	const listeners = new Set<Entry>();
 	let currentValue = initialValue;
 	// Deliveries wait here, so every listener hears every value in the order it was set
 	const queue: { entry: Entry; value: T; depth: number }[] = [];
@@ -37,7 +37,7 @@ function store<T>(initialValue: T): Store<T> {
 		const errors: unknown[] = [];
 		// An array iterator also visits what a listener's `set` appends during the loop
 		for (const { entry, value, depth: level } of queue) {
-			if (listeners.get(entry.listener) !== entry) continue;
+			if (!listeners.has(entry)) continue;
 			depth = level;
 			try {
 				entry.listener(value);
@@ -69,7 +69,7 @@ function store<T>(initialValue: T): Store<T> {
 				throw overflow;
 			}
 			currentValue = newValue;
-			for (const entry of listeners.values()) {
+			for (const entry of listeners) {
 				queue.push({ entry, value: newValue, depth: level });
 			}
 			// A `set` made by a listener returns here; the running drain delivers it
@@ -77,18 +77,20 @@ function store<T>(initialValue: T): Store<T> {
 		},
 
 		subscribe: (listener: (value: T) => void) => {
-			// The same function subscribed twice keeps one entry, so it hears each value once
-			const added = !listeners.has(listener);
+			const entry: Entry = { listener };
 			// Added before the first call, so a `set` made in that call reaches this listener too
-			if (added) listeners.set(listener, { listener });
+			listeners.add(entry);
+			const unsubscribe = () => {
+				listeners.delete(entry);
+			};
 			try {
 				listener(currentValue);
 			} catch (error) {
-				// A failed subscribe returns no unsubscribe, so it must leave nothing behind
-				if (added) listeners.delete(listener);
+				// A failed subscribe returns no unsubscribe, so it ends its own subscription
+				unsubscribe();
 				throw error;
 			}
-			return () => listeners.delete(listener);
+			return unsubscribe;
 		},
 	};
 }
@@ -200,6 +202,8 @@ type StateMethods = Record<string, AnyFn> & {
 /**
  * An observable value. `set` skips a value equal to the current one (`Object.is`).
  * `subscribe` calls the listener right away, then on every change, and returns an unsubscribe function.
+ * Each call makes its own subscription, and its unsubscribe function removes only that one.
+ * So a listener subscribed twice hears each change twice.
  * A `set` made inside a listener waits until every listener has heard the current value,
  * so each listener hears every value in order. Past 1,000 nested levels, `set` throws.
  */

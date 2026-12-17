@@ -342,6 +342,44 @@ describe("notification order", () => {
 		expect(later).toEqual(["idle"]);
 	});
 
+	it("ignores an old unsubscribe after the subscriber subscribes again", () => {
+		const m = machine("idle", {
+			idle: { go: (visit) => visit.to("a") },
+			a: {},
+		});
+		const listener = vi.fn();
+		const unsubscribe = m.subscribe(listener);
+		unsubscribe();
+		m.subscribe(listener);
+		unsubscribe();
+
+		m.go();
+		expect(listener.mock.calls).toEqual([["idle"], ["idle"], ["a"]]);
+	});
+
+	it("keeps a subscription the first call made after the calling subscription ends", () => {
+		for (const throws of [false, true]) {
+			const m = machine("idle", {
+				idle: { go: (visit) => visit.to("a") },
+				a: {},
+			});
+			const heard: string[] = [];
+			let calls = 0;
+			const listener = (state: string) => {
+				heard.push(state);
+				if (++calls > 1) return;
+				m.subscribe(listener);
+				if (throws) throw new Error("boom");
+			};
+			const subscribe = () => m.subscribe(listener);
+			if (throws) expect(subscribe).toThrow("boom");
+			else subscribe()();
+
+			m.go();
+			expect(heard, `throws: ${throws}`).toEqual(["idle", "idle", "a"]);
+		}
+	});
+
 	it("skips deliveries queued before a subscriber left, even when it subscribes again", () => {
 		const m = redirect();
 		const heard: string[] = [];

@@ -62,9 +62,9 @@ Quick test: if every handler calls `set` before any `await` and starts no timer,
 - Subscribers hear every state the machine settles on, in order. A move a subscriber makes waits until every subscriber has heard the current state.
 - So a subscriber may hear a state the machine has already left. Methods act on the state the machine is in now.
 - A subscriber that throws doesn't stop the others. The first error reaches the call that started the round, and the rest are rethrown in microtasks.
-- A subscriber that unsubscribes hears nothing more, even a state already queued for it. Queued states belong to the subscription, so subscribing again starts from the current state.
+- A subscriber that unsubscribes hears nothing more, even a state already queued for it. Queued states belong to the subscription, so subscribing again starts from the current state. An unsubscribe function removes only its own subscription, so an old one leaves a later subscription running.
 - `subscribe` adds the subscriber before its first call, as Svelte's `writable` does. So a move made in that call reaches it too.
-- If that first call throws, the subscriber unsubscribes again before `subscribe` rethrows. A lone failed subscriber therefore stops the machine.
+- If that first call throws, the subscriber unsubscribes again before `subscribe` rethrows. A lone failed subscriber therefore stops the machine. This holds for another subscriber's error too, when it reaches a move the first call made. Keeping the subscription would leak it, since a throwing `subscribe` returns no unsubscribe. Svelte 5.57.3's `writable` keeps it, and nothing can remove it. A subscriber that catches the error keeps its subscription.
 - Subscribers that keep moving the machine stop at 1,000 nested levels. The next move throws before anything changes, so every subscriber ends on `get()`.
 - A core controller follows the same rules for `set`.
 
