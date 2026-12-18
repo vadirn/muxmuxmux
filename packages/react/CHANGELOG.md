@@ -1,5 +1,12 @@
 # @muxmuxmux/react
 
+## 0.2.3
+
+### Patch Changes
+
+- Updated dependencies [d90789c]
+  - @muxmuxmux/core@0.4.0
+
 ## 0.2.2
 
 ### Patch Changes
